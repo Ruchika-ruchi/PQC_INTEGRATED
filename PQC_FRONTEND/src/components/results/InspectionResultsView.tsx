@@ -1,10 +1,10 @@
-import React, { useMemo, useState } from 'react';
+﻿import React, { useMemo, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
-import { AlertTriangle, Download, Info, Printer, X } from 'lucide-react';
+import { AlertTriangle, Download, ExternalLink, Info, Printer, X } from 'lucide-react';
 import type { InspectionFeatureResult, InspectionResult } from '../../types/inspection';
 import {
   buildInspectionCsvReport,
-  formatMm,
+  formatMeasurementValue,
   isWithinGuardBandUncertainty,
   summarizeFeatureStatuses,
 } from '../../utils/inspectionValidation';
@@ -56,8 +56,12 @@ export const InspectionResultsView: React.FC<InspectionResultsViewProps> = ({
   );
 
   const activeImage = result.annotatedImages[activeImageIdx];
+  const displayUnit = result.measurementUnit ?? 'mm';
   const hasAnyUncertainty = result.features.some(
     (f) => f.measurementUncertaintyMm !== undefined && f.measurementUncertaintyMm !== null,
+  );
+  const hasAnyPositionDeviation = result.features.some(
+    (f) => f.positionDeviationMm !== undefined && f.positionDeviationMm !== null,
   );
 
   const triggerDownload = (content: string, mime: string, filename: string) => {
@@ -93,6 +97,13 @@ export const InspectionResultsView: React.FC<InspectionResultsViewProps> = ({
     window.print();
   };
 
+  const downloadableArtifacts = (result.backendArtifacts ?? []).filter(
+    (a) =>
+      a.kind === 'MEASUREMENTS_CSV' ||
+      a.kind === 'REPORT_JSON' ||
+      a.kind === 'SOURCE_DRAWING',
+  );
+
   return (
     <div className="space-y-6">
       {result.isDemoData && (
@@ -102,6 +113,18 @@ export const InspectionResultsView: React.FC<InspectionResultsViewProps> = ({
         >
           <Info className="h-4 w-4 shrink-0 text-[#3985D6]" aria-hidden="true" />
           <span>{t.results.demoBanner}</span>
+        </div>
+      )}
+
+      {!result.isDemoData && displayUnit === 'px' && (
+        <div
+          role="note"
+          className="flex items-center gap-2.5 rounded-lg border border-[#087E8B]/35 bg-[#087E8B]/8 px-4 py-2.5 text-xs text-[#17232D]"
+        >
+          <Info className="h-4 w-4 shrink-0 text-[#087E8B]" aria-hidden="true" />
+          <span>
+            Uncalibrated image-only inspection ({result.executionProfile ?? 'auto'} profile): dimensions below are reported in <strong>pixels (px)</strong>. Attach a STEP/CAD reference to obtain calibrated millimetre (mm) deviations.
+          </span>
         </div>
       )}
 
@@ -143,6 +166,14 @@ export const InspectionResultsView: React.FC<InspectionResultsViewProps> = ({
                   {result.stepReference.fileName}
                 </span>
               </span>
+              {result.executionProfile && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span className="rounded bg-[#E9EFF2] px-1.5 py-0.5 font-mono text-[11px] uppercase text-[#17232D]">
+                    {result.executionProfile}
+                  </span>
+                </>
+              )}
               <span aria-hidden="true">·</span>
               <span className="font-mono tabular-nums">
                 {result.inspectionId}
@@ -159,6 +190,25 @@ export const InspectionResultsView: React.FC<InspectionResultsViewProps> = ({
             </div>
 
             <div className="no-print flex flex-wrap items-center gap-2">
+              {downloadableArtifacts.map((art) => (
+                <a
+                  key={art.fileId}
+                  href={art.downloadUrl}
+                  download={art.fileName}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="inline-flex items-center gap-1.5 rounded-md border border-[#087E8B]/40 bg-[#087E8B]/8 px-3 py-1.5 text-xs font-medium text-[#087E8B] hover:bg-[#087E8B] hover:text-white transition-colors whitespace-nowrap"
+                >
+                  <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>
+                    {art.kind === 'MEASUREMENTS_CSV'
+                      ? 'Backend CSV'
+                      : art.kind === 'REPORT_JSON'
+                        ? 'Backend Report JSON'
+                        : 'Source Drawing'}
+                  </span>
+                </a>
+              ))}
               <button
                 type="button"
                 onClick={handleExportCsv}
@@ -187,7 +237,7 @@ export const InspectionResultsView: React.FC<InspectionResultsViewProps> = ({
           </div>
         </div>
 
-        {/* Dynamic Status Summary Strip derived strictly from result.features */}
+        {/* Dynamic Status Summary Strip */}
         <div className="mt-5 grid grid-cols-2 gap-3 border-t border-[#DCE3E8] pt-4 sm:grid-cols-3 lg:grid-cols-6">
           <motion.div
             initial={effectiveReducedMotion ? false : { opacity: 0, y: 8 }}
@@ -235,7 +285,6 @@ export const InspectionResultsView: React.FC<InspectionResultsViewProps> = ({
 
       {/* Annotated Image + Dynamic Feature Table */}
       <div className="grid grid-cols-1 gap-6 xl:grid-cols-12">
-        {/* Annotated Visual Overlay */}
         <section className="xl:col-span-4 rounded-xl border border-[#DCE3E8] bg-[#FFFFFF] p-5 flex flex-col">
           <div className="flex items-center justify-between gap-2">
             <h3 className="font-display text-base font-semibold text-[#17232D]">
@@ -284,7 +333,6 @@ export const InspectionResultsView: React.FC<InspectionResultsViewProps> = ({
                   referrerPolicy="no-referrer"
                   className="h-full w-full object-contain"
                 />
-                {/* Interactive markers rendered for features that supply coordinates */}
                 <div className="pointer-events-none absolute inset-0">
                   {result.features.map((feat) => {
                     if (!feat.position) return null;
@@ -326,7 +374,7 @@ export const InspectionResultsView: React.FC<InspectionResultsViewProps> = ({
                         className={`pointer-events-auto absolute -translate-x-1/2 -translate-y-1/2 rounded-full border-2 transition-colors ${
                           isSelected
                             ? 'h-8 w-8 bg-[#35D0BE]/25 ring-2 ring-white'
-                            : 'h-5 w-5 bg-[#17232D]/40 hover:scale-110'
+                            : 'h-4 w-4 bg-[#17232D]/30 hover:scale-125'
                         }`}
                         title={`${feat.name} — ${feat.status}`}
                       />
@@ -362,19 +410,29 @@ export const InspectionResultsView: React.FC<InspectionResultsViewProps> = ({
                     <span className="block text-[10px] text-[#647586]">
                       {t.results.colNominal}
                     </span>
-                    {formatMm(selectedFeature.nominalMm)}
+                    {formatMeasurementValue(
+                      selectedFeature.nominalMm,
+                      selectedFeature.measurementUnit ?? displayUnit,
+                    )}
                   </div>
                   <div>
                     <span className="block text-[10px] text-[#647586]">
                       {t.results.colMeasured}
                     </span>
-                    {formatMm(selectedFeature.measuredMm)}
+                    {formatMeasurementValue(
+                      selectedFeature.measuredMm,
+                      selectedFeature.measurementUnit ?? displayUnit,
+                    )}
                   </div>
                   <div>
                     <span className="block text-[10px] text-[#647586]">
-                      {t.results.colDeviation}
+                      Dia Dev
                     </span>
-                    {formatMm(selectedFeature.deviationMm, true)}
+                    {formatMeasurementValue(
+                      selectedFeature.diameterDeviationMm ?? selectedFeature.deviationMm,
+                      'mm',
+                      true,
+                    )}
                   </div>
                 </div>
                 {isWithinGuardBandUncertainty(selectedFeature) && (
@@ -402,16 +460,26 @@ export const InspectionResultsView: React.FC<InspectionResultsViewProps> = ({
                   <th className="py-2 px-1.5 font-medium">{t.results.colStatus}</th>
                   <th className="py-2 px-1.5 text-right font-medium leading-tight">
                     {t.results.colNominal}
-                    <span className="block text-[10px] font-normal text-[#8495A5]">(mm)</span>
+                    <span className="block text-[10px] font-normal text-[#8495A5]">
+                      ({displayUnit})
+                    </span>
                   </th>
                   <th className="py-2 px-1.5 text-right font-medium leading-tight">
                     {t.results.colMeasured}
-                    <span className="block text-[10px] font-normal text-[#8495A5]">(mm)</span>
+                    <span className="block text-[10px] font-normal text-[#8495A5]">
+                      ({displayUnit})
+                    </span>
                   </th>
                   <th className="py-2 px-1.5 text-right font-medium leading-tight">
-                    {t.results.colDeviation}
+                    Dia Dev
                     <span className="block text-[10px] font-normal text-[#8495A5]">(mm)</span>
                   </th>
+                  {hasAnyPositionDeviation && (
+                    <th className="py-2 px-1.5 text-right font-medium leading-tight">
+                      Pos Dev
+                      <span className="block text-[10px] font-normal text-[#8495A5]">(mm)</span>
+                    </th>
+                  )}
                   <th className="py-2 px-1.5 text-right font-medium leading-tight">
                     {t.results.colTolerance}
                     <span className="block text-[10px] font-normal text-[#8495A5]">(mm)</span>
@@ -428,6 +496,9 @@ export const InspectionResultsView: React.FC<InspectionResultsViewProps> = ({
               <tbody className="divide-y divide-[#DCE3E8]">
                 {result.features.map((feat) => {
                   const isSelected = feat.id === selectedFeatureId;
+                  const unit = feat.measurementUnit ?? displayUnit;
+                  const decimals = unit === 'px' ? 2 : 3;
+                  const diaDev = feat.diameterDeviationMm ?? feat.deviationMm;
                   return (
                     <tr
                       key={feat.id}
@@ -463,16 +534,23 @@ export const InspectionResultsView: React.FC<InspectionResultsViewProps> = ({
                         </div>
                       </td>
                       <td className="py-2.5 px-1.5 text-right font-mono tabular-nums whitespace-nowrap text-[#17232D]">
-                        {feat.nominalMm != null ? feat.nominalMm.toFixed(3) : '—'}
+                        {feat.nominalMm != null ? feat.nominalMm.toFixed(decimals) : '—'}
                       </td>
                       <td className="py-2.5 px-1.5 text-right font-mono tabular-nums whitespace-nowrap text-[#17232D]">
-                        {feat.measuredMm != null ? feat.measuredMm.toFixed(3) : '—'}
+                        {feat.measuredMm != null ? feat.measuredMm.toFixed(decimals) : '—'}
                       </td>
                       <td className="py-2.5 px-1.5 text-right font-mono tabular-nums whitespace-nowrap text-[#17232D]">
-                        {feat.deviationMm != null
-                          ? `${feat.deviationMm > 0 ? '+' : ''}${feat.deviationMm.toFixed(3)}`
+                        {diaDev != null
+                          ? `${diaDev > 0 ? '+' : ''}${diaDev.toFixed(3)}`
                           : '—'}
                       </td>
+                      {hasAnyPositionDeviation && (
+                        <td className="py-2.5 px-1.5 text-right font-mono tabular-nums whitespace-nowrap text-[#17232D]">
+                          {feat.positionDeviationMm != null
+                            ? `${feat.positionDeviationMm > 0 ? '+' : ''}${feat.positionDeviationMm.toFixed(3)}`
+                            : '—'}
+                        </td>
+                      )}
                       <td className="py-2.5 px-1.5 text-right font-mono tabular-nums whitespace-nowrap text-[#647586]">
                         {feat.dimensionalToleranceMm != null
                           ? `±${feat.dimensionalToleranceMm.toFixed(3)}`
@@ -497,7 +575,6 @@ export const InspectionResultsView: React.FC<InspectionResultsViewProps> = ({
         </section>
       </div>
 
-      {/* Optional backend-supplied measurement uncertainty / guard-band notes & tolerance config */}
       {(result.guardBandNote || result.softWallNote || result.tolerance) && (
         <section className="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-3">
           {result.guardBandNote && (

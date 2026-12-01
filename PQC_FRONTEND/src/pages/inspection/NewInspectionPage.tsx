@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+﻿import React, { useEffect, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
   AlertCircle,
@@ -6,12 +6,14 @@ import {
   ArrowRight,
   CheckCircle2,
   FileBox,
+  Info,
   Loader2,
   Trash2,
   Upload,
 } from 'lucide-react';
 import { useAppTranslation } from '../../i18n/LanguageContext';
 import { inspectionProvider } from '../../data/providers/inspectionProvider';
+import { createDemoInspectionResult } from '../../mocks/demoInspectionData';
 import type {
   InspectionJob,
   InspectionResult,
@@ -32,27 +34,33 @@ export const NewInspectionPage: React.FC = () => {
   const { t, effectiveReducedMotion } = useAppTranslation();
   const [stage, setStage] = useState<WorkflowStage>(1);
 
-  // Stage 1 — STEP Model Upload State (initializes from existing module STEP entry if present)
   const [selectedStepFile, setSelectedStepFile] = useState<File | null>(null);
   const [stepReference, setStepReference] = useState<StepReferenceFile | null>(
     () => inspectionProvider.getStoredStepReference(),
   );
-  const [stepStatus, setStepStatus] = useState<StepUploadStatus>(() =>
-    inspectionProvider.getStoredStepReference() ? 'success' : 'idle',
-  );
-  const [stepError, setStepError] = useState<string | null>(null);
+  const [stepStatus, setStepStatus] = useState<StepUploadStatus>(() => {
+    const stored = inspectionProvider.getStoredStepReference();
+    if (!stored) return 'idle';
+    return stored.requiresReattach ? 'error' : 'success';
+  });
+  const [stepError, setStepError] = useState<string | null>(() => {
+    const stored = inspectionProvider.getStoredStepReference();
+    if (stored?.requiresReattach) {
+      return `Previously selected STEP file "${stored.fileName}" is no longer in browser memory after reload. Re-select it to run drawing comparison, or remove it to run image-only (auto) inspection.`;
+    }
+    return null;
+  });
   const [isDraggingStep, setIsDraggingStep] = useState(false);
   const [stageUnlockHint, setStageUnlockHint] = useState<string | null>(null);
   const stepInputRef = useRef<HTMLInputElement | null>(null);
   const capturePanelRef = useRef<HTMLDivElement | null>(null);
   const stepPanelRef = useRef<HTMLElement | null>(null);
   const uploadAbortRef = useRef<AbortController | null>(null);
+  const submitAbortRef = useRef<AbortController | null>(null);
   const autoAdvanceTimerRef = useRef<number | null>(null);
 
-  // Captured or uploaded physical part image (shared cleanly across Panel 1 and Stage 2)
   const [partImage, setPartImage] = useState<PartImageFile | null>(null);
 
-  // Stage 3 — Inspection Processing & Results State
   const [job, setJob] = useState<InspectionJob | null>(null);
   const [demoResult, setDemoResult] = useState<InspectionResult | null>(null);
   const [stage3Loading, setStage3Loading] = useState(false);
@@ -64,6 +72,7 @@ export const NewInspectionPage: React.FC = () => {
         window.clearTimeout(autoAdvanceTimerRef.current);
       }
       uploadAbortRef.current?.abort();
+      submitAbortRef.current?.abort();
     };
   }, []);
 
@@ -81,7 +90,6 @@ export const NewInspectionPage: React.FC = () => {
     });
   };
 
-  // Stage 1 STEP Handlers
   const handleStepFileSelection = (file: File | undefined) => {
     if (!file) return;
     setStepError(null);
@@ -128,7 +136,7 @@ export const NewInspectionPage: React.FC = () => {
           return;
         }
         setStepStatus('error');
-        setStepError(t.inspection.stage1ErrorGeneric);
+        setStepError(res.errorMessage || t.inspection.stage1ErrorGeneric);
         return;
       }
 
@@ -136,7 +144,6 @@ export const NewInspectionPage: React.FC = () => {
       setStepStatus('success');
       setStageUnlockHint(null);
 
-      // Preserve existing workflow flow: after uploading STEP model, advance cleanly to Stage 2
       autoAdvanceTimerRef.current = window.setTimeout(() => {
         setStage(2);
         window.scrollTo({
@@ -191,20 +198,36 @@ export const NewInspectionPage: React.FC = () => {
     }
   };
 
-  const resolveEffectiveStepReference = (): StepReferenceFile =>
-    stepReference ?? {
-      id: 'step-module-background',
-      fileName: 'module_background_reference.step',
-      fileSizeBytes: 0,
-      extension: '.step',
-      uploadedAt: new Date().toISOString(),
-      uploadMode: 'mock',
-      partLabel: 'Module Background Reference',
-    };
+  const hasValidStagedStep =
+    Boolean(stepReference) &&
+    !stepReference?.requiresReattach &&
+    !stepReference?.isPlaceholder &&
+    inspectionProvider.hasStagedStepFile();
 
-  // Stage 3 Handlers
+  const resolveEffectiveStepReference = (): StepReferenceFile =>
+    hasValidStagedStep && stepReference
+      ? stepReference
+      : {
+          id: 'no-step-auto-mode',
+          fileName: 'None (auto image-only profile)',
+          fileSizeBytes: 0,
+          extension: '.step',
+          uploadedAt: new Date().toISOString(),
+          uploadMode: 'staged',
+          partLabel: 'Auto Image-Only Inspection',
+          isPlaceholder: true,
+        };
+
   const handleContinueToInspection = async () => {
-    if (!partImage) return;
+    if (!partImage || stage3Loading) return;
+    if (stepReference?.requiresReattach) {
+      setStepError(
+        `Re-attach "${stepReference.fileName}" or remove it before running inspection.`,
+      );
+      scrollToStepPanel();
+      return;
+    }
+
     setStage(3);
     setDemoResult(null);
     setStage3Error(null);
@@ -213,31 +236,39 @@ export const NewInspectionPage: React.FC = () => {
       top: 0,
       behavior: effectiveReducedMotion ? 'auto' : 'smooth',
     });
+
+    const controller = new AbortController();
+    submitAbortRef.current = controller;
+
     const res = await inspectionProvider.submitInspectionJob(
       resolveEffectiveStepReference(),
       partImage,
+      controller.signal,
     );
     setStage3Loading(false);
     if (res.ok && res.data) {
       setJob(res.data);
-    } else {
-      setStage3Error(res.errorMessage || "Backend inspection failed.");
+    } else if (res.errorCode !== 'UPLOAD_CANCELLED') {
+      setStage3Error(res.errorMessage || 'Backend inspection failed.');
     }
   };
 
-  const handleLoadDemoResult = async () => {
-    setStage3Loading(true);
-    const res = await inspectionProvider.getDemoInspectionResult(
+  const handleCancelInspection = () => {
+    submitAbortRef.current?.abort();
+    setStage3Loading(false);
+    setStage3Error('Inspection request cancelled.');
+  };
+
+  const handleLoadDemoResult = () => {
+    const demo = createDemoInspectionResult(
       resolveEffectiveStepReference(),
       partImage ?? undefined,
     );
-    setStage3Loading(false);
-    if (res.ok && res.data) {
-      setDemoResult(res.data);
-    }
+    setDemoResult(demo);
   };
 
   const handleResetAll = () => {
+    submitAbortRef.current?.abort();
     handleRemoveStepFile();
     if (partImage?.previewUrl.startsWith('blob:')) {
       URL.revokeObjectURL(partImage.previewUrl);
@@ -245,12 +276,13 @@ export const NewInspectionPage: React.FC = () => {
     setPartImage(null);
     setJob(null);
     setDemoResult(null);
+    setStage3Loading(false);
+    setStage3Error(null);
     setStage(1);
   };
 
   return (
     <div className="space-y-6">
-      {/* Page Heading & Sequential Step Indicator */}
       <section className="rounded-xl border border-[#DCE3E8] bg-[#FFFFFF] p-6">
         <div className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
           <div>
@@ -277,7 +309,7 @@ export const NewInspectionPage: React.FC = () => {
                 className={`rounded-md border px-3 py-1.5 whitespace-nowrap transition-colors ${
                   stage === 1
                     ? 'border-[#087E8B] bg-[#087E8B] text-white'
-                    : stepReference
+                    : hasValidStagedStep
                       ? 'border-[#16A36A]/40 bg-[#16A36A]/10 text-[#16A36A] hover:bg-[#16A36A]/15'
                       : 'border-[#DCE3E8] bg-[#F2F5F7] text-[#647586]'
                 }`}
@@ -289,7 +321,7 @@ export const NewInspectionPage: React.FC = () => {
               <button
                 type="button"
                 onClick={() => {
-                  if (stepReference) {
+                  if (hasValidStagedStep) {
                     setStageUnlockHint(null);
                     setStage(2);
                   } else {
@@ -302,7 +334,7 @@ export const NewInspectionPage: React.FC = () => {
                     ? 'border-[#087E8B] bg-[#087E8B] text-white'
                     : partImage
                       ? 'border-[#16A36A]/40 bg-[#16A36A]/10 text-[#16A36A] hover:bg-[#16A36A]/15'
-                      : stepReference
+                      : hasValidStagedStep
                         ? 'border-[#087E8B]/40 bg-[#087E8B]/8 text-[#087E8B] hover:bg-[#087E8B]/15'
                         : 'border-[#DCE3E8] bg-[#F2F5F7] text-[#647586] hover:border-[#087E8B]/50 hover:text-[#17232D]'
                 }`}
@@ -332,10 +364,22 @@ export const NewInspectionPage: React.FC = () => {
             </li>
           </ol>
         </div>
+
+        {/* Transparent Inspection Mode Banner */}
+        <div className="mt-4 flex items-center gap-2 rounded-lg border border-[#DCE3E8] bg-[#F2F5F7] px-3.5 py-2 text-xs text-[#455563]">
+          <Info className="h-4 w-4 shrink-0 text-[#087E8B]" aria-hidden="true" />
+          <span>
+            Active inspection mode:{' '}
+            <strong className="font-semibold text-[#17232D]">
+              {hasValidStagedStep
+                ? `DRAWING mode (comparing against staged STEP file "${stepReference?.fileName}")`
+                : 'AUTO mode (image-only feature detection in pixels — attach a .step file below for CAD comparison)'}
+            </strong>
+          </span>
+        </div>
       </section>
 
       <AnimatePresence mode="wait">
-        {/* STAGE 1 — SCROLLABLE SETUP: PANEL 1 (CAPTURE CAMERA) FIRST, THEN PANEL 2 (UPLOAD STEP MODEL) */}
         {stage === 1 && (
           <motion.div
             key="stage-1"
@@ -349,12 +393,11 @@ export const NewInspectionPage: React.FC = () => {
             }
             className="mx-auto max-w-4xl space-y-6"
           >
-            {/* FIRST PANEL — DIRECT CAPTURE CAMERA (AUTO-CAPTURE + ENABLE CAMERA + UPLOAD IMAGE) */}
             <div ref={capturePanelRef} className="scroll-mt-6">
               <PartCapturePanel
                 variant="quick"
                 headingId="quick-capture-heading"
-                stepReference={stepReference}
+                stepReference={hasValidStagedStep ? stepReference : null}
                 partImage={partImage}
                 onPartImageChange={setPartImage}
                 onRequestScrollToStep={scrollToStepPanel}
@@ -362,7 +405,6 @@ export const NewInspectionPage: React.FC = () => {
               />
             </div>
 
-            {/* SECOND PANEL (DOWN WHILE SCROLLING) — UPLOAD STEP MODEL ONLY IF NOT ALREADY PRESENT */}
             <section
               ref={stepPanelRef}
               id="step-upload-panel"
@@ -386,8 +428,7 @@ export const NewInspectionPage: React.FC = () => {
                 </div>
               </div>
 
-              {/* If a STEP file is already present for this module, no upload needed — let user return to camera or remove */}
-              {stepReference && !selectedStepFile ? (
+              {hasValidStagedStep && stepReference && !selectedStepFile ? (
                 <div className="mt-5 flex flex-col gap-4 rounded-xl border border-[#16A36A]/35 bg-[#16A36A]/8 p-5 sm:flex-row sm:items-center sm:justify-between">
                   <div className="flex items-start gap-3">
                     <CheckCircle2
@@ -396,11 +437,11 @@ export const NewInspectionPage: React.FC = () => {
                     />
                     <div>
                       <p className="text-sm font-semibold text-[#17232D]">
-                        {t.inspection.stepReadyBadge}:{' '}
+                        Staged STEP Reference:{' '}
                         <span className="font-mono">{stepReference.fileName}</span>
                       </p>
                       <p className="mt-0.5 text-xs text-[#455563]">
-                        This module already has a STEP reference entry loaded, so you can capture or upload the part photo above and continue straight to inspection.
+                        Validated and staged locally ({formatBytes(stepReference.fileSizeBytes)}). It will be uploaded with your part photo to run in drawing comparison mode.
                       </p>
                     </div>
                   </div>
@@ -423,7 +464,6 @@ export const NewInspectionPage: React.FC = () => {
                   </div>
                 </div>
               ) : (
-                /* If no STEP file is present yet, show STEP upload dropzone */
                 <div
                   onDragOver={(e) => {
                     e.preventDefault();
@@ -499,18 +539,27 @@ export const NewInspectionPage: React.FC = () => {
                 </div>
               )}
 
-              {/* Validation Error Feedback */}
               {stepError && (
                 <div
                   role="alert"
-                  className="mt-4 flex items-start gap-2.5 rounded-lg border border-[#DC5454]/40 bg-[#DC5454]/8 px-4 py-3 text-xs sm:text-sm text-[#DC5454]"
+                  className="mt-4 flex items-center justify-between gap-3 rounded-lg border border-[#DC5454]/40 bg-[#DC5454]/8 px-4 py-3 text-xs sm:text-sm text-[#DC5454]"
                 >
-                  <AlertCircle className="h-4 w-4 shrink-0 mt-0.5" aria-hidden="true" />
-                  <span>{stepError}</span>
+                  <div className="flex items-start gap-2.5">
+                    <AlertCircle className="h-4 w-4 shrink-0 mt-0.5" aria-hidden="true" />
+                    <span>{stepError}</span>
+                  </div>
+                  {stepReference?.requiresReattach && (
+                    <button
+                      type="button"
+                      onClick={handleRemoveStepFile}
+                      className="shrink-0 rounded border border-[#DC5454]/50 bg-white px-2.5 py-1 text-xs font-medium text-[#DC5454] hover:bg-[#DC5454] hover:text-white"
+                    >
+                      Clear Stale Reference
+                    </button>
+                  )}
                 </div>
               )}
 
-              {/* Selected File Details & Explicit Upload Trigger */}
               {selectedStepFile && (
                 <div className="mt-5 rounded-lg border border-[#DCE3E8] bg-[#E9EFF2] p-4">
                   <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
@@ -560,7 +609,7 @@ export const NewInspectionPage: React.FC = () => {
                               className="inline-flex items-center gap-2 rounded-md bg-[#087E8B] px-4 py-2 text-xs font-semibold text-white hover:bg-[#066875] transition-colors"
                             >
                               <Upload className="h-3.5 w-3.5" aria-hidden="true" />
-                              <span>{t.inspection.stage1UploadBtn}</span>
+                              <span>Stage STEP File</span>
                             </button>
                           )}
                         </>
@@ -572,23 +621,7 @@ export const NewInspectionPage: React.FC = () => {
                     <div className="mt-4 space-y-2">
                       <div className="flex items-center gap-2.5 text-xs font-medium text-[#087E8B]">
                         <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
-                        <span>{t.inspection.stage1UploadingMock}</span>
-                      </div>
-                      <div className="relative h-1.5 w-full overflow-hidden rounded-full bg-[#DCE3E8]">
-                        <motion.div
-                          initial={{ x: '-45%' }}
-                          animate={
-                            effectiveReducedMotion
-                              ? { x: '0%' }
-                              : { x: ['-45%', '145%'] }
-                          }
-                          transition={
-                            effectiveReducedMotion
-                              ? { duration: 0 }
-                              : { duration: 1.15, repeat: Infinity, ease: 'easeInOut' }
-                          }
-                          className="h-full w-2/5 rounded-full bg-[#087E8B]"
-                        />
+                        <span>Validating and staging STEP file locally...</span>
                       </div>
                     </div>
                   )}
@@ -603,7 +636,7 @@ export const NewInspectionPage: React.FC = () => {
                     >
                       <div className="flex items-center gap-2">
                         <CheckCircle2 className="h-4 w-4 shrink-0" aria-hidden="true" />
-                        <span>{t.inspection.stage1SuccessMessage}</span>
+                        <span>STEP file validated and staged for drawing-mode inspection.</span>
                       </div>
                       <button
                         type="button"
@@ -621,8 +654,7 @@ export const NewInspectionPage: React.FC = () => {
           </motion.div>
         )}
 
-        {/* STAGE 2 — SPACIOUS CAPTURE PART IMAGE SCREEN */}
-        {stage === 2 && stepReference && (
+        {stage === 2 && hasValidStagedStep && stepReference && (
           <motion.div
             key="stage-2"
             initial={effectiveReducedMotion ? false : { opacity: 0, x: 18 }}
@@ -646,7 +678,6 @@ export const NewInspectionPage: React.FC = () => {
           </motion.div>
         )}
 
-        {/* STAGE 3 — CONTINUE TO INSPECTION / HANDOFF / OPTIONAL DEMO PREVIEW */}
         {stage === 3 && partImage && (
           <motion.div
             key="stage-3"
@@ -668,7 +699,9 @@ export const NewInspectionPage: React.FC = () => {
                   </h2>
                   <div className="mt-1 flex flex-wrap items-center gap-2 text-xs text-[#647586]">
                     <span className="font-mono text-[#17232D]">
-                      {stepReference?.fileName ?? 'module_background_reference.step'}
+                      {hasValidStagedStep
+                        ? stepReference?.fileName
+                        : 'None (auto image-only profile)'}
                     </span>
                     <span aria-hidden="true">·</span>
                     <span className="font-mono text-[#17232D]">
@@ -680,8 +713,9 @@ export const NewInspectionPage: React.FC = () => {
                 <div className="flex flex-wrap items-center gap-2">
                   <button
                     type="button"
-                    onClick={() => setStage(stepReference ? 2 : 1)}
-                    className="inline-flex items-center gap-1.5 rounded-md border border-[#DCE3E8] bg-[#F2F5F7] px-3.5 py-2 text-xs font-medium text-[#17232D] hover:border-[#087E8B]"
+                    disabled={stage3Loading}
+                    onClick={() => setStage(hasValidStagedStep ? 2 : 1)}
+                    className="inline-flex items-center gap-1.5 rounded-md border border-[#DCE3E8] bg-[#F2F5F7] px-3.5 py-2 text-xs font-medium text-[#17232D] hover:border-[#087E8B] disabled:opacity-50"
                   >
                     <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
                     <span>{t.inspection.stage3BackToImageBtn}</span>
@@ -698,9 +732,20 @@ export const NewInspectionPage: React.FC = () => {
 
               {stage3Loading ? (
                 <div className="mt-8 space-y-3">
-                  <div className="flex items-center gap-3 text-sm font-medium text-[#087E8B]">
-                    <Loader2 className="h-5 w-5 animate-spin" aria-hidden="true" />
-                    <span>{t.inspection.stage3Processing}</span>
+                  <div className="flex items-center justify-between gap-3 max-w-md">
+                    <div className="flex items-center gap-3 text-sm font-medium text-[#087E8B]">
+                      <Loader2 className="h-5 w-5 animate-spin" aria-hidden="true" />
+                      <span>
+                        Running PartVision inspection ({hasValidStagedStep ? 'drawing' : 'auto'} profile)...
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={handleCancelInspection}
+                      className="rounded border border-[#DC5454]/40 bg-white px-2.5 py-1 text-xs font-medium text-[#DC5454] hover:bg-[#DC5454] hover:text-white"
+                    >
+                      Cancel
+                    </button>
                   </div>
                   <div className="relative h-1.5 max-w-md overflow-hidden rounded-full bg-[#DCE3E8]">
                     <motion.div
@@ -728,15 +773,19 @@ export const NewInspectionPage: React.FC = () => {
                     {t.inspection.stage3AwaitingBody}
                   </p>
                   {stage3Error && (
-                    <p className="mt-2 text-xs font-medium text-[#DC5454]">Error: {stage3Error}</p>
-                  )}
-                  {job && (
-                    <p className="mt-2 font-mono text-xs text-[#647586]">
-                      Handoff Job ID: {job.jobId}
+                    <p className="mt-2 text-xs font-medium text-[#DC5454]">
+                      Error: {stage3Error}
                     </p>
                   )}
 
-                  <div className="mt-5">
+                  <div className="mt-5 flex flex-wrap items-center gap-3">
+                    <button
+                      type="button"
+                      onClick={handleContinueToInspection}
+                      className="inline-flex items-center gap-2 rounded-md bg-[#087E8B] px-4 py-2 text-xs font-semibold text-white hover:bg-[#066875] transition-colors"
+                    >
+                      <span>Retry Backend Inspection</span>
+                    </button>
                     <button
                       type="button"
                       onClick={handleLoadDemoResult}
@@ -749,7 +798,9 @@ export const NewInspectionPage: React.FC = () => {
               ) : null}
             </section>
 
-            {(job?.result ?? demoResult) && <InspectionResultsView result={(job?.result ?? demoResult)!} />}
+            {(job?.result ?? demoResult) && (
+              <InspectionResultsView result={(job?.result ?? demoResult)!} />
+            )}
           </motion.div>
         )}
       </AnimatePresence>

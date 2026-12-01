@@ -1,10 +1,9 @@
-import React, { Suspense, lazy, useEffect, useState } from 'react';
+﻿import React, { Suspense, lazy, useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { motion } from 'motion/react';
-import { ArrowRight, FolderOpen, ScanLine } from 'lucide-react';
+import { AlertCircle, ArrowRight, FolderOpen, ScanLine } from 'lucide-react';
 import { useAppTranslation } from '../../i18n/LanguageContext';
 import { inspectionProvider } from '../../data/providers/inspectionProvider';
-import type { InspectionHistoryRecord } from '../../types/inspection';
 
 const FlangeViewport3D = lazy(() =>
   import('../../components/3d/FlangeViewport3D').then((m) => ({
@@ -12,24 +11,22 @@ const FlangeViewport3D = lazy(() =>
   })),
 );
 
-/**
- * Clean minimal Dashboard:
- * - Welcome/title area + prominent New Inspection action
- * - Short explanation of the next step
- * - Calm empty state when no records exist
- * - Optional compact 3D showcase visual
- * - ZERO fabricated statistics, graphs, error logs, or fake activity tables
- */
 export const DashboardPage: React.FC = () => {
   const { t, preferences, effectiveReducedMotion } = useAppTranslation();
-  const [records, setRecords] = useState<InspectionHistoryRecord[]>([]);
+  const [totalCount, setTotalCount] = useState<number>(0);
   const [loaded, setLoaded] = useState(false);
+  const [backendError, setBackendError] = useState<string | null>(null);
 
   useEffect(() => {
     let active = true;
-    inspectionProvider.listHistoryRecords().then((res) => {
+    inspectionProvider.getInspectionSummaryCount().then((res) => {
       if (!active) return;
-      setRecords(res.data ?? []);
+      if (res.ok && typeof res.data === 'number') {
+        setTotalCount(res.data);
+        setBackendError(null);
+      } else {
+        setBackendError(res.errorMessage || 'Backend unavailable.');
+      }
       setLoaded(true);
     });
     return () => {
@@ -110,7 +107,12 @@ export const DashboardPage: React.FC = () => {
           >
             {!loaded ? (
               <p className="text-sm text-[#647586]">...</p>
-            ) : records.length === 0 ? (
+            ) : backendError ? (
+              <div className="flex items-start gap-2.5 text-xs text-[#DC5454]">
+                <AlertCircle className="h-4 w-4 shrink-0 mt-0.5" aria-hidden="true" />
+                <span>{backendError}</span>
+              </div>
+            ) : totalCount === 0 ? (
               <div className="flex flex-col items-start gap-3">
                 <div className="rounded-lg bg-[#E9EFF2] p-2.5 text-[#647586]">
                   <FolderOpen className="h-5 w-5" aria-hidden="true" />
@@ -139,8 +141,7 @@ export const DashboardPage: React.FC = () => {
                     {t.nav.historyReports}
                   </h2>
                   <p className="mt-1 text-sm text-[#455563]">
-                    {records.length}{' '}
-                    {records.some((r) => r.isDemoData) ? '(DEMO DATA)' : ''}
+                    {totalCount} recorded inspections
                   </p>
                 </div>
                 <Link

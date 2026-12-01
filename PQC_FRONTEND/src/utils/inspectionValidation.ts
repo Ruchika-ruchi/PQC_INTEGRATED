@@ -1,7 +1,8 @@
-import type {
+﻿import type {
   InspectionFeatureResult,
   InspectionHistoryRecord,
   InspectionResult,
+  MeasurementUnit,
 } from '../types/inspection';
 
 export const MAX_STEP_FILE_BYTES = 100 * 1024 * 1024; // 100 MB
@@ -14,6 +15,7 @@ export interface FileValidationResult {
     | 'EMPTY_FILE'
     | 'DXF_NOT_SUPPORTED'
     | 'UNSUPPORTED_STEP_FORMAT'
+    | 'INVALID_STEP_CONTENT'
     | 'UNSUPPORTED_IMAGE_FORMAT'
     | 'FILE_TOO_LARGE';
 }
@@ -49,6 +51,44 @@ export function validateStepFile(file: {
     return { valid: false, extension: ext, reasonCode: 'FILE_TOO_LARGE' };
   }
   return { valid: true, extension: ext };
+}
+
+/**
+ * Validates that a STEP/STP file actually begins with an ISO-10303-21 header
+ * rather than trusting the filename extension alone.
+ */
+export async function validateStepFileContent(
+  file: Blob,
+  fileName: string,
+): Promise<FileValidationResult> {
+  const metaCheck = validateStepFile({ name: fileName, size: file.size });
+  if (!metaCheck.valid) {
+    return metaCheck;
+  }
+
+  try {
+    const headerSlice = file.slice(0, 512);
+    const headerText =
+      typeof headerSlice.text === 'function'
+        ? await headerSlice.text()
+        : await new Response(headerSlice).text();
+    const normalized = headerText.replace(/^\uFEFF/, '').trimStart();
+    if (!normalized.startsWith('ISO-10303-21')) {
+      return {
+        valid: false,
+        extension: metaCheck.extension,
+        reasonCode: 'INVALID_STEP_CONTENT',
+      };
+    }
+  } catch {
+    return {
+      valid: false,
+      extension: metaCheck.extension,
+      reasonCode: 'INVALID_STEP_CONTENT',
+    };
+  }
+
+  return metaCheck;
 }
 
 export function validatePartImageFile(file: {
@@ -93,15 +133,24 @@ export function formatBytes(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
 }
 
-export function formatMm(value?: number | null, signed = false): string {
+export function formatMeasurementValue(
+  value?: number | null,
+  unit: MeasurementUnit = 'mm',
+  signed = false,
+): string {
   if (value === undefined || value === null || !Number.isFinite(value)) {
     return '—';
   }
-  const fixed = value.toFixed(3);
+  const decimals = unit === 'px' ? 2 : 3;
+  const fixed = value.toFixed(decimals);
   if (signed && value > 0) {
-    return `+${fixed} mm`;
+    return `+${fixed} ${unit}`;
   }
-  return `${fixed} mm`;
+  return `${fixed} ${unit}`;
+}
+
+export function formatMm(value?: number | null, signed = false): string {
+  return formatMeasurementValue(value, 'mm', signed);
 }
 
 export function summarizeFeatureStatuses(
@@ -121,10 +170,6 @@ export function summarizeFeatureStatuses(
   return counts;
 }
 
-/**
- * Guard-band verification check: returns true if backend flags it explicitly
- * OR when deviation falls within measurement uncertainty of the tolerance limit.
- */
 export function isWithinGuardBandUncertainty(
   feature: Pick<
     InspectionFeatureResult,
@@ -148,11 +193,6 @@ export function isWithinGuardBandUncertainty(
   );
 }
 
-/**
- * Documented default detection rules:
- * - Position: max(1.0 mm, half feature nominal size)
- * - Size: max(1.5 mm, half feature nominal size)
- */
 export function computeDefaultDetectionTolerances(nominalSizeMm: number): {
   detect_position_mm: number;
   detect_size_mm: number;
@@ -183,13 +223,17 @@ export function filterHistoryRecords(
   return records.filter((rec) => {
     if (query) {
       const hay =
-        `${rec.inspectionId} ${rec.partName} ${rec.stepFileName}`.toLowerCase();
+        `${rec.inspectionId} ${rec.partName} ${rec.stepFileName} ${rec.backendStatus ?? ''}`.toLowerCase();
       if (!hay.includes(query)) {
         return false;
       }
     }
-    if (verdict !== 'ALL' && rec.verdict !== verdict) {
-      return false;
+    if (verdict !== 'ALL') {
+      if (verdict === 'FAILED') {
+        if (rec.backendStatus !== 'FAILED') return false;
+      } else if (rec.verdict !== verdict) {
+        return false;
+      }
     }
     const recTime = Date.parse(rec.inspectedAt);
     if (!Number.isNaN(fromTime) && (Number.isNaN(recTime) || recTime < fromTime)) {
@@ -219,32 +263,41 @@ export function buildInspectionCsvReport(result: InspectionResult): string {
     'Feature Name',
     'Feature Type',
     'Status',
-    'Nominal (mm)',
-    'Measured (mm)',
-    'Deviation (mm)',
+    'Unit',
+    'Nominal',
+    'Measured',
+    'Diameter Deviation (mm)',
+    'Position Deviation (mm)',
     'Dimensional Tolerance (mm)',
     'Measurement Uncertainty (mm)',
     'Notes',
   ];
 
-  const rows = result.features.map((f) => [
-    result.inspectionId,
-    result.partName,
-    result.stepReference.fileName,
-    result.verdict ?? 'Not available',
-    f.id,
-    f.name,
-    f.featureType,
-    f.status,
-    f.nominalMm != null ? f.nominalMm.toFixed(3) : '',
-    f.measuredMm != null ? f.measuredMm.toFixed(3) : '',
-    f.deviationMm != null ? f.deviationMm.toFixed(3) : '',
-    f.dimensionalToleranceMm != null ? f.dimensionalToleranceMm.toFixed(3) : '',
-    f.measurementUncertaintyMm != null
-      ? f.measurementUncertaintyMm.toFixed(3)
-      : '',
-    f.notes ?? '',
-  ]);
+  const rows = result.features.map((f) => {
+    const unit = f.measurementUnit ?? result.measurementUnit ?? 'mm';
+    const decimals = unit === 'px' ? 2 : 3;
+    const diaDev = f.diameterDeviationMm ?? f.deviationMm;
+    return [
+      result.inspectionId,
+      result.partName,
+      result.stepReference.fileName,
+      result.verdict ?? 'Not available',
+      f.id,
+      f.name,
+      f.featureType,
+      f.status,
+      unit,
+      f.nominalMm != null ? f.nominalMm.toFixed(decimals) : '',
+      f.measuredMm != null ? f.measuredMm.toFixed(decimals) : '',
+      diaDev != null ? diaDev.toFixed(3) : '',
+      f.positionDeviationMm != null ? f.positionDeviationMm.toFixed(3) : '',
+      f.dimensionalToleranceMm != null ? f.dimensionalToleranceMm.toFixed(3) : '',
+      f.measurementUncertaintyMm != null
+        ? f.measurementUncertaintyMm.toFixed(3)
+        : '',
+      f.notes ?? '',
+    ];
+  });
 
   return [headers, ...rows]
     .map((row) => row.map((cell) => escapeCsvCell(String(cell))).join(','))

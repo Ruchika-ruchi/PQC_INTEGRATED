@@ -1,4 +1,4 @@
-export type LanguageCode = 'en' | 'kn' | 'hi';
+﻿export type LanguageCode = 'en' | 'kn' | 'hi';
 
 export type CoreFeatureStatus =
   | 'OK'
@@ -10,6 +10,10 @@ export type CoreFeatureStatus =
 export type FeatureStatus = CoreFeatureStatus | 'UNKNOWN' | (string & {});
 
 export type OverallVerdict = 'PERFECT' | 'NOT CONFIRMED' | 'MISMATCH';
+
+export type MeasurementUnit = 'mm' | 'px';
+
+export type InspectionProfileMode = 'auto' | 'inspect' | 'drawing';
 
 export type StepUploadStatus =
   | 'idle'
@@ -45,8 +49,12 @@ export interface StepReferenceFile {
   fileSizeBytes: number;
   extension: '.step' | '.stp';
   uploadedAt: string;
-  uploadMode: 'mock' | 'backend';
+  uploadMode: 'staged' | 'backend' | 'mock';
   partLabel?: string;
+  /** True when only metadata was restored from localStorage and the raw File must be re-selected before running drawing mode. */
+  requiresReattach?: boolean;
+  /** True when representing an auto photo-only run with no STEP file attached. */
+  isPlaceholder?: boolean;
 }
 
 export interface PartImageFile {
@@ -63,7 +71,7 @@ export interface PartImageFile {
 }
 
 export interface InspectionFeatureCoordinate {
-  x: number; // Normalized 0..100 or pixel coordinate depending on imageDimensions
+  x: number;
   y: number;
   radius?: number;
   unit?: 'percent' | 'px';
@@ -75,12 +83,26 @@ export interface InspectionFeatureResult {
   name: string;
   featureType: string;
   status: FeatureStatus;
+  /** Explicit unit of nominal/measured/deviation values ('mm' for calibrated/CAD measurements, 'px' for uncalibrated image measurements). */
+  measurementUnit?: MeasurementUnit;
   nominalMm?: number | null;
   measuredMm?: number | null;
+  /** Primary deviation value kept for backwards compatibility; equals diameterDeviationMm when available. */
   deviationMm?: number | null;
+  /** Diameter / size deviation in mm (never mixed with position deviation). */
+  diameterDeviationMm?: number | null;
+  /** Center position deviation in mm (never mixed with diameter deviation). */
+  positionDeviationMm?: number | null;
   dimensionalToleranceMm?: number | null;
   detectionToleranceMm?: number | null;
   measurementUncertaintyMm?: number | null;
+  rmsMm?: number | null;
+  maxExcessMm?: number | null;
+  maxShortfallMm?: number | null;
+  fractionOut?: number | null;
+  edgeFound?: number | null;
+  dimensionCheck?: string | null;
+  detected?: boolean | null;
   guardBandCantVerify?: boolean;
   position?: InspectionFeatureCoordinate;
   measurementMethod?: string;
@@ -101,6 +123,21 @@ export interface InspectionAnnotatedImage {
   height?: number;
 }
 
+export interface BackendArtifactLink {
+  fileId: string;
+  kind:
+    | 'SOURCE_IMAGE'
+    | 'SOURCE_DRAWING'
+    | 'ANNOTATED_IMAGE'
+    | 'REPORT_JSON'
+    | 'MEASUREMENTS_CSV'
+    | 'DEBUG_IMAGE';
+  fileName: string;
+  mediaType?: string | null;
+  sizeBytes?: number | null;
+  downloadUrl: string;
+}
+
 export interface InspectionReport {
   reportId: string;
   generatedAt: string;
@@ -114,12 +151,22 @@ export interface InspectionResult {
   partName: string;
   stepReference: StepReferenceFile;
   partImage?: PartImageFile;
+  /** Undefined when backend returns result_status: null (e.g. uncalibrated photo-only run). */
   verdict?: OverallVerdict;
+  backendStatus?: 'PROCESSING' | 'COMPLETED' | 'FAILED';
+  executionProfile?: InspectionProfileMode;
+  errorCode?: string | null;
+  errorMessage?: string | null;
   isDemoData: boolean;
   inspectedAt: string;
   processingDurationMs?: number;
+  imageDimensionsPx?: [number, number];
+  measurementUnit?: MeasurementUnit;
+  totalMeasurements?: number;
+  measurementsTruncated?: boolean;
   features: InspectionFeatureResult[];
   annotatedImages: InspectionAnnotatedImage[];
+  backendArtifacts?: BackendArtifactLink[];
   report?: InspectionReport;
   tolerance?: ToleranceConfig;
   guardBandNote?: string;
@@ -145,23 +192,42 @@ export interface InspectionHistoryRecord {
   stepFileName: string;
   inspectedAt: string;
   verdict?: OverallVerdict;
+  backendStatus?: 'PROCESSING' | 'COMPLETED' | 'FAILED';
+  errorMessage?: string | null;
   featureCount: number;
   isDemoData: boolean;
-  result: InspectionResult;
+  /** Present when full inspection details have been hydrated; undefined on lightweight summary rows until opened. */
+  result?: InspectionResult;
 }
+
+export interface PaginatedHistoryResult {
+  records: InspectionHistoryRecord[];
+  total: number;
+  limit: number;
+  offset: number;
+}
+
+export type ApiErrorCode =
+  | 'INVALID_FORMAT'
+  | 'FILE_TOO_LARGE'
+  | 'UPLOAD_CANCELLED'
+  | 'UPLOAD_FAILED'
+  | 'BACKEND_PENDING'
+  | 'NOT_FOUND'
+  | 'RATE_LIMITED'
+  | 'SERVICE_UNAVAILABLE'
+  | 'TIMEOUT'
+  | 'NETWORK_ERROR'
+  | 'INVALID_RESPONSE'
+  | 'MISCONFIGURED_BACKEND'
+  | 'UNKNOWN_ERROR';
 
 export interface ApiResult<T> {
   ok: boolean;
   data?: T;
-  errorCode?:
-    | 'INVALID_FORMAT'
-    | 'FILE_TOO_LARGE'
-    | 'UPLOAD_CANCELLED'
-    | 'UPLOAD_FAILED'
-    | 'BACKEND_PENDING'
-    | 'NOT_FOUND'
-    | 'UNKNOWN_ERROR';
+  errorCode?: ApiErrorCode;
   errorMessage?: string;
+  httpStatus?: number;
   isMockResponse?: boolean;
 }
 

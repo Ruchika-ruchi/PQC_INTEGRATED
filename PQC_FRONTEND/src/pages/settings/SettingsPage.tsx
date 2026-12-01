@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+﻿import React, { useState } from 'react';
 import { CheckCircle2, Trash2 } from 'lucide-react';
 import { useAppTranslation } from '../../i18n/LanguageContext';
 import { inspectionProvider } from '../../data/providers/inspectionProvider';
@@ -28,7 +28,7 @@ export const SettingsPage: React.FC = () => {
   };
 
   const handleClearDemo = async () => {
-    await inspectionProvider.clearHistoryRecords();
+    inspectionProvider.clearStoredStepReference();
     setSavedNotice(t.history.clearDemoBtn);
     window.setTimeout(() => setSavedNotice(null), 2500);
   };
@@ -55,8 +55,8 @@ export const SettingsPage: React.FC = () => {
           {(
             [
               { code: 'en', label: 'English' },
-              { code: 'kn', label: 'ಕನ್ನಡ (Kannada)' },
-              { code: 'hi', label: 'हिन्दी (Hindi)' },
+              { code: 'kn', label: 'à²•à²¨à³à²¨à²¡ (Kannada)' },
+              { code: 'hi', label: 'à¤¹à¤¿à¤¨à¥à¤¦à¥€ (Hindi)' },
             ] as Array<{ code: LanguageCode; label: string }>
           ).map((item) => {
             const active = language === item.code;
@@ -183,3 +183,4 @@ export const SettingsPage: React.FC = () => {
     </div>
   );
 };
+
